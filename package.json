@@ -1,0 +1,1 @@
+{"name":"you-education-star-system","version":"1.0.0","private":true,"engines":{"node":">=20"},"dependencies":{"google-auth-library":"^9.15.1","googleapis":"^144.0.0"}}
