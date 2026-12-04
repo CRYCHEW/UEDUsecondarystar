@@ -30,7 +30,13 @@ function equal(a,b){a=String(a||'');b=String(b||'');let n=a.length^b.length;for(
 function session(u){const body=Utilities.base64EncodeWebSafe(JSON.stringify({...u,exp:Date.now()+14*86400000}));return body+'.'+hmac(body);}
 function identity(token){try{const [body,sig]=String(token||'').split('.');if(!equal(sig,hmac(body)))return null;const u=JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(body)).getDataAsString());if(u.exp<Date.now())return null;if(u.kind==='teacher'){const account=JSON.parse(props().getProperty('teacher:'+u.email)||'null');if(!account||account.version!==u.version)return null;}return u;}catch(e){return null;}}
 function teachers(){return read('Teachers',4).map(x=>({email:String(x.r[0]).trim().toLowerCase(),name:x.r[1],role:x.r[2],subjects:String(x.r[3]).split(',').map(s=>s.trim().toUpperCase()).filter(Boolean)}));}
-function students(){return read('Students',5).map(x=>({id:x.r[0],name:x.r[1],grade:x.r[2],phone:phone(x.r[3]),created:x.r[4]}));}
+function students(){return read('Students',6).map(x=>({id:x.r[0],name:x.r[1],grade:x.r[2],phone:phone(x.r[3]),created:x.r[4],branch:x.r[5]||''}));}
+function nextStudentNumber(all,branch,grade){
+  const prefix='Y26',branchCode={Bercham:'UK','Gunung Rapat':'GR'}[branch],gradeCode=grade==='Peralihan'?'P':'F'+grade.split(' ')[1];
+  let count=Math.max(Number(props().getProperty('STUDENT_SEQUENCE_Y26'))||0,...all.map(s=>{const m=String(s.id).match(/^Y26(?:UK|GR)(?:P|F[1-5])(\d{4,})$/);return m?Number(m[1]):0;}));
+  let id;do{count++;id=prefix+branchCode+gradeCode+String(count).padStart(4,'0');}while(all.some(s=>s.id===id));
+  props().setProperty('STUDENT_SEQUENCE_Y26',String(count));return id;
+}
 function requests(){return read('Requests',11).map(x=>({row:x.row,id:x.r[0],studentId:x.r[1],teacherEmail:String(x.r[2]).toLowerCase(),subject:x.r[3],rule:x.r[4],points:Number(x.r[5]),reason:x.r[6],status:x.r[7],created:x.r[8],reviewed:x.r[9],note:x.r[10]}));}
 function ledger(){return read('Ledger',6).map(x=>({id:x.r[0],studentId:x.r[1],amount:Number(x.r[2]),title:x.r[3],requestId:x.r[4],created:x.r[5]}));}
 function rules(){return read('RewardRules',5).filter(x=>String(x.r[4]).toUpperCase()==='TRUE').map(x=>[x.r[1],x.r[2],Number(x.r[3])]);}
@@ -39,11 +45,13 @@ function route(b){
   const email=String(b.email||'').trim().toLowerCase(),u=identity(b.token),a=b.action;
   if(a==='register'){
     if(limited('register:'+b.client,15,3600000))return error('注册次数较多，请一小时后再试',429);
-    const name=String(b.name||'').trim(),grade=b.grade,p=phone(b.phone);
+    const name=String(b.name||'').trim(),grade=b.grade,p=phone(b.phone),branch=b.branch;
+    if(!['Bercham','Gunung Rapat'].includes(branch))return error('请选择分院：Bercham 或 Gunung Rapat');
     if(name.length<2||name.length>80||!GRADES.includes(grade)||!/^\+\d{8,15}$/.test(p))return error('请检查华语全名、年级和电话');
     const all=students();if(all.some(s=>s.phone===p))return error('电话号码已经注册，请用电话号码登入',409);
-    const s={kind:'student',id:'UY'+new Date().getFullYear().toString().slice(-2)+'-'+sid().slice(0,10),name,grade,phone:p};
-    append('Students',[s.id,name,grade,p,now()]);return {user:s,token:session({kind:'student',id:s.id}),created:true};
+    const s={kind:'student',id:nextStudentNumber(all,branch,grade),name,grade,phone:p,branch};
+    const studentTab=tab('Students');if(!studentTab.getRange(1,6).getValue())studentTab.getRange(1,6).setValue('分院');
+    append('Students',[s.id,name,grade,p,now(),branch]);return {user:s,token:session({kind:'student',id:s.id}),created:true};
   }
   if(a==='studentLogin'){
     if(limited('login:'+b.client,30,900000))return error('登入次数较多，请15分钟后再试',429);
