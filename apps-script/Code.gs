@@ -103,6 +103,23 @@ function route(b){
   }
   if(u.kind==='teacher'){
     const t=teachers().find(t=>t.email===u.email);if(!t)return error('教师账号已停用',403);
+    if(a==='searchStudents'){
+      const q=String(b.query||'').trim().toLowerCase();if(!q||q.length>80)return error('请输入学生华语姓名');
+      const matches=students().filter(s=>String(s.name).toLowerCase().includes(q));
+      return {students:matches.slice(0,50).map(s=>({id:s.id,name:s.name,grade:s.grade,branch:s.branch})),hasMore:matches.length>50};
+    }
+    if(a==='grant'){
+      const points=Number(b.points),reason=String(b.reason||'').trim(),requestId=String(b.grantId||'');
+      if(!Number.isInteger(points)||points<1||points>300)return error('每位学生每次只能发放1至300颗整数星星');
+      if(reason.length<2||reason.length>500)return error('请填写2至500字的发放原因');
+      if(!/^[a-f0-9-]{36}$/i.test(requestId))return error('发放编号无效，请刷新页面');
+      const student=students().find(s=>s.id===b.studentId);if(!student)return error('学生不存在，请重新搜索',404);
+      const id='GRANT-'+requestId,previous=read('Ledger',8).find(x=>x.r[0]===id);
+      if(previous){if(previous.r[1]!==student.id||Number(previous.r[2])!==points||previous.r[6]!==t.email||previous.r[7]!==reason)return error('发放编号已使用，请重新开始',409);return {ok:true,alreadyProcessed:true,points,student:{id:student.id,name:student.name}};}
+      const l=tab('Ledger');if(!l.getRange(1,7).getValue())l.getRange(1,7,1,2).setValues([['发放教师邮箱','发放原因']]);
+      append('Ledger',[id,student.id,points,t.name+' 发放：'+reason,id,now(),t.email,reason]);SpreadsheetApp.flush();
+      return {ok:true,points,student:{id:student.id,name:student.name}};
+    }
     if(a==='roster')return t.role==='owner'?{students:students()}:error('仅主管理员可查看完整名册',403);
     if(a==='staffData'){
       const ss=students(),rs=requests().filter(r=>t.role==='owner'||r.teacherEmail===t.email&&t.subjects.includes(r.subject));
@@ -114,9 +131,10 @@ function route(b){
       if(typeof b.approve!=='boolean')return error('审核结果无效');
       if(r.status!=='pending')return {ok:true,status:r.status,alreadyProcessed:true};
       const status=b.approve?'approved':'rejected',time=now();
-      // Deterministic row: retries replace the same entry after any interrupted write.
-      const l=tab('Ledger');if(l.getMaxRows()<r.row)l.insertRowsAfter(l.getMaxRows(),r.row-l.getMaxRows());
-      l.getRange(r.row,1,1,6).setValues([[r.id,r.studentId,b.approve?r.points:0,b.approve?'申请通过：'+r.rule:'申请退回：'+r.rule,r.id,time]]);
+      // Share the ledger with manual grants; retries find the same request ID.
+      const existing=read('Ledger',6).find(x=>x.r[0]===r.id);
+      if(!existing)append('Ledger',[r.id,r.studentId,b.approve?r.points:0,b.approve?'申请通过：'+r.rule:'申请退回：'+r.rule,r.id,time]);
+      else if(Number(existing.r[2])!==(b.approve?r.points:0))return error('该申请已有不同入账结果，请管理员核对',409);
       tab('Requests').getRange(r.row,8,1,4).setValues([[status,r.created,time,String(b.note||'').slice(0,500)]]);SpreadsheetApp.flush();return {ok:true,status};
     }
   }
