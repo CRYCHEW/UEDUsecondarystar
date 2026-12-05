@@ -1,2 +1,2 @@
 const {json,call,fail,allowed}=require('../lib/backend');
-module.exports=async(req,res)=>{try{if(!allowed(req,res))return;return json(res,200,await call(req,req.method==='GET'?'practiceToday':'practiceSubmit',{day:req.body?.day,answers:req.body?.answers}))}catch(e){return fail(res,e)}};
+module.exports=async(req,res)=>{try{if(!allowed(req,res))return;const b=req.body||{};const action=req.method==='GET'?'practiceToday':({courses:'practiceCourses',begin:'practiceBegin',submit:'practiceSubmit',history:'practiceHistory'})[b.action];if(!action)return json(res,400,{error:'无效练习操作'});return json(res,200,await call(req,action,{science:b.science,bio:b.bio,acc:b.acc,subject:b.subject,attempt:b.attempt,answers:b.answers}))}catch(e){return fail(res,e)}};

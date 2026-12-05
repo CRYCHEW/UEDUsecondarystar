@@ -1,1 +1,1 @@
-{"name":"you-education-star-system","version":"2.0.0","private":true,"engines":{"node":">=22"}}
+{"name": "you-education-star-system", "version": "3.0.0", "private": true, "engines": {"node": ">=22"}, "dependencies": {"exceljs": "4.4.0"}}
