@@ -91,8 +91,10 @@ function route(b){
     const s=students().find(s=>s.id===u.id);return {user:s?{kind:'student',...s}:null};
   }
   if(!u)return error('请先登入',401);
+  if(a.startsWith('gift')&&u.kind==='student')return giftStudent(b,u);
   if(a.startsWith('practice')&&u.kind==='student')return qStudent(b,u);
   if(a==='studentData'&&u.kind==='student'){
+    giftRecover(u.id);
     const ls=ledger().filter(x=>x.studentId===u.id),rs=requests().filter(x=>x.studentId===u.id);
     return {teachers:teachers().map(t=>({name:t.name,subjects:t.subjects})),rules:rules(),ledger:ls.reverse(),requests:rs.map(({teacherEmail,...r})=>r).reverse(),balance:ls.reduce((n,x)=>n+x.amount,0)};
   }
@@ -104,6 +106,7 @@ function route(b){
   }
   if(u.kind==='teacher'){
     const t=teachers().find(t=>t.email===u.email);if(!t)return error('教师账号已停用',403);
+    if(a.startsWith('giftTeacher'))return giftTeacher(b,t);
     if(a.startsWith('bank'))return qTeacher(b,t);
     if(a==='searchStudents'){
       const q=String(b.query||'').trim().toLowerCase();if(!q||q.length>80)return error('请输入学生华语姓名');
@@ -194,4 +197,39 @@ function qTeacher(b,t){const subjects=t.role==='owner'?['BM+BMK','BI','SEJ','MM'
   if(b.action==='bankArchive'){tab('QuizBanks').getRange(bank.row,5).setValue('archived');tab('QuizBanks').getRange(bank.row,9).setValue(now());return {ok:true};}
   if(b.action==='bankScores'){const ss=students();return {bank,records:qHistory().filter(x=>x.bankId===bank.id).slice(-1000).reverse().map(h=>({id:h.id,studentId:h.studentId,name:ss.find(s=>s.id===h.studentId)?.name||'',day:h.day,score:h.score,total:h.total,round:h.round}))};}
   return error('未知题库操作');
+}
+
+// Gift orders are the durable checkout record; the shared script lock serializes redemptions.
+function giftCatalog(){return qRead('Gifts',9).map(x=>({row:x.row,id:x.r[0],name:x.r[1],description:x.r[2],cost:Number(x.r[3]),status:x.r[4],photoId:x.r[5],teacher:x.r[6],created:x.r[7],updated:x.r[8]}));}
+function giftOrders(studentId){return qRead('GiftOrders',12).filter(x=>!studentId||x.r[1]===studentId).map(x=>({row:x.row,id:x.r[0],studentId:x.r[1],items:JSON.parse(x.r[2]),total:Number(x.r[3]),status:x.r[4],created:x.r[5],collected:x.r[6],collector:x.r[7],request:x.r[8],name:x.r[9],grade:x.r[10],branch:x.r[11]}));}
+function giftPublicOrder(o){return {id:o.id,studentId:o.studentId,items:o.items,total:o.total,status:o.status,created:o.created,collected:o.collected,name:o.name,grade:o.grade,branch:o.branch};}
+function giftDebit(order){const prior=ledger().find(x=>x.id===order.id);if(prior){if(prior.studentId!==order.studentId||prior.amount!==-order.total)throw Error('Gift debit conflict');return;}append('Ledger',[order.id,order.studentId,-order.total,'礼物兑换：'+order.items.map(x=>x.name).join('、'),order.id,order.created]);SpreadsheetApp.flush();}
+function giftRecover(studentId){giftOrders(studentId).forEach(giftDebit);}
+function giftBalance(studentId){return ledger().filter(x=>x.studentId===studentId).reduce((n,x)=>n+x.amount,0);}
+function giftPhoto(gift,version){if(version&&version!==gift.photoId)return error('照片已经更新，请刷新',404);const photo=qRead('GiftPhotos',3).filter(x=>x.r[0]===gift.photoId).sort((a,b)=>Number(a.r[1])-Number(b.r[1])).map(x=>x.r[2]).join('');if(!photo)return error('照片不存在',404);return {photo};}
+function giftStudent(b,u){const s=students().find(x=>x.id===u.id);if(!s)return error('学生不存在',404);if(!['giftList','giftImage','giftCheckout'].includes(b.action))return error('无权进行此操作',403);const gifts=giftCatalog();if(b.action==='giftImage'){const g=gifts.find(x=>x.id===b.giftId&&x.status==='active');return g?giftPhoto(g,b.photoId):error('礼物已下架',404);}giftRecover(s.id);const orders=giftOrders(s.id),purchased=new Set(orders.flatMap(o=>o.items.map(x=>x.id)));
+  if(b.action==='giftList')return {balance:giftBalance(s.id),gifts:gifts.filter(x=>x.status==='active').map(({row,teacher,...g})=>({...g,redeemed:purchased.has(g.id)})),orders:orders.slice().reverse().map(giftPublicOrder)};
+  if(!/^[a-f0-9-]{36}$/i.test(String(b.checkoutId||'')))return error('兑换编号无效，请刷新页面');
+  if(!Array.isArray(b.items)||!b.items.length||b.items.length>20||b.items.some(x=>!x||typeof x.id!=='string'||typeof x.updated!=='string')||new Set(b.items.map(x=>x.id)).size!==b.items.length)return error('每款礼物只能选择一份，每次最多20款');
+  const requested=b.items.map(x=>({id:x.id,updated:x.updated})).sort((a,b)=>a.id.localeCompare(b.id)),request=JSON.stringify(requested),id='REDEEM-'+s.id+'-'+b.checkoutId,old=orders.find(o=>o.id===id);
+  if(old){if(old.request!==request)return error('兑换编号已使用，请刷新购物车',409);return {ok:true,alreadyProcessed:true,order:giftPublicOrder(old),balance:giftBalance(s.id)};}
+  const selected=[];for(const item of requested){const g=gifts.find(x=>x.id===item.id&&x.status==='active');if(!g)return error('购物车中有礼物已下架，请刷新',409);if(purchased.has(g.id))return error('每款礼物累计只能兑换一份：'+g.name,409);if(g.updated!==item.updated)return error('礼物资料或星星数量已更新，请刷新后重新选择',409);if(!Number.isSafeInteger(g.cost)||g.cost<1)return error('礼物星星数量无效');selected.push({id:g.id,name:g.name,description:g.description,cost:g.cost,photoId:g.photoId});}
+  const total=selected.reduce((n,x)=>n+x.cost,0);if(!Number.isSafeInteger(total)||total>giftBalance(s.id))return error('星星数量不足，无法兑换',409);
+  qEnsure('GiftOrders',['兑换编号','学号','礼物固定快照JSON','扣除星星','领取状态','兑换日期','领取日期','发放老师邮箱','原始购物车JSON','学生姓名','年级','分院']);
+  const order={id,studentId:s.id,items:selected,total,status:'pending',created:now(),collected:'',collector:'',request,name:s.name,grade:s.grade,branch:s.branch||''};
+  append('GiftOrders',[id,s.id,JSON.stringify(selected),total,order.status,order.created,'','',request,s.name,s.grade,s.branch||'']);SpreadsheetApp.flush();giftDebit(order);return {ok:true,order:giftPublicOrder(order),balance:giftBalance(s.id)};
+}
+function giftTeacher(b,t){const gifts=giftCatalog();
+  if(b.action==='giftTeacherList')return {gifts:gifts.map(({row,...g})=>g),orders:giftOrders().slice().reverse().map(giftPublicOrder)};
+  if(b.action==='giftTeacherImage'){const g=gifts.find(x=>x.id===b.giftId);return g?giftPhoto(g,b.photoId):error('礼物不存在',404);}
+  if(b.action==='giftTeacherCollect'){const o=giftOrders().find(x=>x.id===b.orderId);if(!o)return error('兑换记录不存在',404);giftDebit(o);if(o.status==='collected')return {ok:true};tab('GiftOrders').getRange(o.row,5,1,4).setValues([['collected',o.created,now(),t.email]]);return {ok:true};}
+  const old=gifts.find(x=>x.id===b.giftId);
+  if(b.action==='giftTeacherArchive'){if(!old)return error('礼物不存在',404);if(old.status==='archived')return {ok:true};tab('Gifts').getRange(old.row,5).setValue('archived');tab('Gifts').getRange(old.row,9).setValue(sid());return {ok:true};}
+  if(b.action!=='giftTeacherSave')return error('无效礼物操作');
+  if(b.giftId&&!old)return error('礼物不存在',404);if(old&&b.expectedUpdated!==old.updated)return error('另一位老师已修改礼物，请刷新后重试',409);
+  const name=String(b.name||'').trim(),description=String(b.description||'').trim(),cost=Number(b.cost);if(!name||name.length>80||!description||description.length>1000||!Number.isSafeInteger(cost)||cost<1||cost>100000)return error('请填写礼物名称、详情及1至100000颗整数星星');
+  if(!old&&gifts.length>=200)return error('礼物目录已达200款，请联系Crystal');
+  const photo=b.photo;if(photo!==undefined&&(typeof photo!=='string'||photo.length>60000||!/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(photo)))return error('请上传有效的礼物照片');if(!old&&!photo)return error('请上传礼物照片');
+  let photoId=old?.photoId||'';if(photo){photoId='PHOTO-'+sid();const ps=qEnsure('GiftPhotos',['照片编号','片段序号','JPEG内容']);const chunks=[];for(let i=0;i<photo.length;i+=30000)chunks.push([photoId,chunks.length,photo.slice(i,i+30000)]);const start=ps.getLastRow()+1;if(ps.getMaxRows()<start+chunks.length)ps.insertRowsAfter(ps.getMaxRows(),start+chunks.length-ps.getMaxRows());ps.getRange(start,1,chunks.length,3).setNumberFormat('@').setValues(chunks);}
+  qEnsure('Gifts',['礼物编号','礼物名称','礼物详情','所需星星','状态','照片编号','上传老师','创建日期','版本编号']);const id=old?.id||'GIFT-'+sid(),r=[id,name,description,cost,'active',photoId,old?.teacher||t.email,old?.created||now(),sid()];if(old)qWrite('Gifts',old.row,r);else append('Gifts',r);return {ok:true,giftId:id};
 }
