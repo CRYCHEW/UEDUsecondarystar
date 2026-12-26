@@ -48,16 +48,18 @@ function route(b){
     const name=String(b.name||'').trim(),grade=b.grade,p=phone(b.phone),branch=b.branch;
     if(!['Bercham','Gunung Rapat'].includes(branch))return error('请选择分院：Bercham 或 Gunung Rapat');
     if(name.length<2||name.length>80||!GRADES.includes(grade)||!/^\+\d{8,15}$/.test(p))return error('请检查华语全名、年级和电话');
+    const access=studentAccess({branch,grade});if(!access.allowed)return studentAccessDenied(access);
     const all=students();if(all.some(s=>s.phone===p))return error('电话号码已经注册，请用电话号码登入',409);
     const s={kind:'student',id:nextStudentNumber(all,branch,grade),name,grade,phone:p,branch};
     const studentTab=tab('Students');if(!studentTab.getRange(1,6).getValue())studentTab.getRange(1,6).setValue('分院');
-    append('Students',[s.id,name,grade,p,now(),branch]);return {user:s,token:session({kind:'student',id:s.id}),created:true};
+    append('Students',[s.id,name,grade,p,now(),branch]);return {user:s,token:session({kind:'student',id:s.id}),access,created:true};
   }
   if(a==='studentLogin'){
     if(limited('login:'+b.client,30,900000))return error('登入次数较多，请15分钟后再试',429);
     const id=String(b.identifier||'').trim(),s=students().find(s=>String(s.id).toUpperCase()===id.toUpperCase()||s.phone===phone(id));
     if(!s)return error('没有找到学生资料，请核对学号或电话号码',404);
-    return {user:{kind:'student',...s},token:session({kind:'student',id:s.id})};
+    const access=studentAccess(s);if(!access.allowed)return studentAccessDenied(access);
+    return {user:{kind:'student',...s},token:session({kind:'student',id:s.id}),access};
   }
   if(a==='teacherCode'){
     const t=teachers().find(t=>t.email===email);
@@ -88,9 +90,10 @@ function route(b){
   if(a==='me'){
     if(!u)return {user:null};
     if(u.kind==='teacher'){const t=teachers().find(t=>t.email===u.email);return {user:t?{kind:'teacher',...t}:null};}
-    const s=students().find(s=>s.id===u.id);return {user:s?{kind:'student',...s}:null};
+    const s=students().find(s=>s.id===u.id);if(!s)return {user:null};const access=studentAccess(s);if(!access.allowed)return studentAccessDenied(access);return {user:{kind:'student',...s},access};
   }
   if(!u)return error('请先登入',401);
+  if(u.kind==='student'){const student=students().find(s=>s.id===u.id);if(!student)return error('学生不存在',404);const access=studentAccess(student);if(!access.allowed)return studentAccessDenied(access);}
   if(a.startsWith('gift')&&u.kind==='student')return giftStudent(b,u);
   if(a.startsWith('practice')&&u.kind==='student')return qStudent(b,u);
   if(a==='studentData'&&u.kind==='student'){
@@ -233,3 +236,18 @@ function giftTeacher(b,t){const gifts=giftCatalog();
   let photoId=old?.photoId||'';if(photo){photoId='PHOTO-'+sid();const ps=qEnsure('GiftPhotos',['照片编号','片段序号','JPEG内容']);const chunks=[];for(let i=0;i<photo.length;i+=30000)chunks.push([photoId,chunks.length,photo.slice(i,i+30000)]);const start=ps.getLastRow()+1;if(ps.getMaxRows()<start+chunks.length)ps.insertRowsAfter(ps.getMaxRows(),start+chunks.length-ps.getMaxRows());ps.getRange(start,1,chunks.length,3).setNumberFormat('@').setValues(chunks);}
   qEnsure('Gifts',['礼物编号','礼物名称','礼物详情','所需星星','状态','照片编号','上传老师','创建日期','版本编号']);const id=old?.id||'GIFT-'+sid(),r=[id,name,description,cost,'active',photoId,old?.teacher||t.email,old?.created||now(),sid()];if(old)qWrite('Gifts',old.row,r);else append('Gifts',r);return {ok:true,giftId:id};
 }
+
+// Shared verbatim with Apps Script. All intervals use Malaysia time (UTC+08:00).
+const STUDENT_HOURS_RULES={
+  UK:{'Form 1':[[480,840]],'Form 2':[[480,840]],'Form 3':[[870,1170]],'Form 4':[[300,480],[1170,1500]],'Form 5':[[300,480],[1170,1500]]},
+  GR:{'Form 2':[[480,840]],'Form 3':[[870,1170]],'Form 4':[[300,480],[1170,1500]],'Form 5':[[300,480],[1170,1500]]}
+};
+function studentAccess(student,when){
+  const at=when||new Date(),match=String(student.id||'').match(/^Y26(UK|GR)(P|F[1-5])\d{4,}$/i),branch=match?match[1].toUpperCase():({Bercham:'UK','Gunung Rapat':'GR'}[student.branch]||''),grade=match?(match[2].toUpperCase()==='P'?'Peralihan':'Form '+match[2].slice(1)):student.grade||'',windows=STUDENT_HOURS_RULES[branch]?.[grade],serverNow=at.toISOString();
+  if(!windows)return {allowed:true,restricted:false,branch,grade,timezone:'Asia/Kuala_Lumpur',serverNow};
+  const clock=m=>String(Math.floor(m/60)%24).padStart(2,'0')+':'+String(m%60).padStart(2,'0'),schedule='每天 '+windows.map(([start,end])=>clock(start)+'–'+(end>=1440?'次日 ':'')+clock(end)).join('、'),local=new Date(at.getTime()+480*60000),dayStart=Date.UTC(local.getUTCFullYear(),local.getUTCMonth(),local.getUTCDate())-480*60000,nowMs=at.getTime(),intervals=[];
+  for(let d=-1;d<=1;d++)for(const [start,end] of windows)intervals.push({start:dayStart+(d*1440+start)*60000,end:dayStart+(d*1440+end)*60000});
+  const current=intervals.find(w=>nowMs>=w.start&&nowMs<w.end),next=intervals.filter(w=>w.start>nowMs).sort((a,b)=>a.start-b.start)[0],nextOpen=next?new Date(next.start).toISOString():null,nextLocal=next?new Date(next.start+480*60000):null,nextOpenText=nextLocal?nextLocal.toISOString().slice(0,10)+' '+clock(nextLocal.getUTCHours()*60+nextLocal.getUTCMinutes()):'';
+  return {allowed:!!current,restricted:true,branch,grade,schedule,timezone:'Asia/Kuala_Lumpur',serverNow,closesAt:current?new Date(current.end).toISOString():null,nextOpen,nextOpenText};
+}
+function studentAccessDenied(access){return {error:'当前不在你的开放时段。'+access.schedule+'（马来西亚时间）',status:423,code:'STUDENT_HOURS_CLOSED',access};}
