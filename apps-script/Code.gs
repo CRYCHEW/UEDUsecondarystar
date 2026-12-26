@@ -239,8 +239,8 @@ function giftTeacher(b,t){const gifts=giftCatalog();
 
 // Shared verbatim with Apps Script. All intervals use Malaysia time (UTC+08:00).
 const STUDENT_HOURS_RULES={
-  UK:{'Form 1':[[480,840]],'Form 2':[[480,840]],'Form 3':[[870,1170]],'Form 4':[[300,480],[1170,1500]],'Form 5':[[300,480],[1170,1500]]},
-  GR:{'Form 2':[[480,840]],'Form 3':[[870,1170]],'Form 4':[[300,480],[1170,1500]],'Form 5':[[300,480],[1170,1500]]}
+  UK:{'Peralihan':[[480,780],[1260,1440]],'Form 1':[[480,780],[1260,1440]],'Form 2':[[480,780],[1260,1440]],'Form 3':[[660,840],[870,1170]],'Form 4':[[300,480],[1170,1500]],'Form 5':[[300,480],[1170,1500]]},
+  GR:{'Peralihan':[[480,780],[1260,1440]],'Form 2':[[480,780],[1260,1440]],'Form 3':[[660,840],[870,1170]],'Form 4':[[300,480],[1170,1500]],'Form 5':[[300,480],[1170,1500]]}
 };
 function studentAccess(student,when){
   const at=when||new Date(),match=String(student.id||'').match(/^Y26(UK|GR)(P|F[1-5])\d{4,}$/i),branch=match?match[1].toUpperCase():({Bercham:'UK','Gunung Rapat':'GR'}[student.branch]||''),grade=match?(match[2].toUpperCase()==='P'?'Peralihan':'Form '+match[2].slice(1)):student.grade||'',windows=STUDENT_HOURS_RULES[branch]?.[grade],serverNow=at.toISOString();
